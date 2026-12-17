@@ -1,0 +1,16 @@
+{
+  "name": "synthalogic",
+  "description": "Plugins de Synthalogic: guardrails legales y de ciberseguridad para proyectos web, app y bots con IA.",
+  "owner": {
+    "name": "JDi (John Mario de Icaza)",
+    "url": "https://github.com/JDIpy"
+  },
+  "plugins": [
+    {
+      "name": "project-guardrails",
+      "source": "./project-guardrails",
+      "description": "Auditoría legal (MX) y de seguridad (OWASP 2025 + LLM) para proyectos web/app/bots, y skill-guard para vetar skills antes de instalarlas.",
+      "version": "1.1.0"
+    }
+  ]
+}

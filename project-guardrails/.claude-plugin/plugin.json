@@ -1,0 +1,13 @@
+{
+  "name": "project-guardrails",
+  "version": "1.1.0",
+  "description": "Guardrails legales (México) y de ciberseguridad para proyectos web, app y bots con IA, más un escáner estático para vetar skills, plugins y MCP antes de instalarlos.",
+  "author": {
+    "name": "JDi (John Mario de Icaza)",
+    "url": "https://github.com/JDIpy"
+  },
+  "homepage": "https://github.com/JDIpy/project-guardrails",
+  "repository": "https://github.com/JDIpy/project-guardrails",
+  "license": "MIT",
+  "keywords": ["seguridad", "owasp", "legal", "mexico", "lfpdppp", "skills", "supply-chain"]
+}
