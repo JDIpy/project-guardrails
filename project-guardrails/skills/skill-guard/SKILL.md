@@ -32,5 +32,10 @@ Analizas una skill/plugin/MCP **sin ejecutarla** y das un veredicto: 🔴 MALICI
 
 5. **El límite honesto**: una herramienta de seguridad y una skill maliciosa contienen las mismas cadenas de ataque. Una librería ofensiva o un escáner (cuyo corpus de prueba son ataques reales) saldrán en rojo por su propio contenido; ésos se vetean leyéndolos y por reputación, no por el veredicto. El veredicto es fiable para skills normales de negocio/productividad, donde un comportamiento de ataque es la alarma.
 
+## Qué cubre la v1.1
+- Analiza la **raíz del plugin** (la carpeta que contiene `.claude-plugin/`): `commands/`, `agents/`, `hooks/` y scripts, no solo las carpetas con `SKILL.md`. Los `.md` de `commands/`, `agents/` y `output-styles/` cuentan como instrucciones.
+- Marca hooks automáticos (SessionStart, PreToolUse…) para que leas qué comando ejecutan, enlaces simbólicos que apuntan fuera de la skill y archivos que no pudo leer por tamaño.
+- Menos falsos positivos: `self.profile` ya no es "persistencia" y una regla defensiva ("nunca envíes credenciales…") ya no es "exfiltración".
+
 ## Cuarentena
 `list` muestra lo aislado, `restore <ID>` lo devuelve, `purge <ID>` lo borra. La cuarentena vive en `~/.claude/skill-guard/quarantine/`, fuera del alcance de Claude, con un registro del motivo.

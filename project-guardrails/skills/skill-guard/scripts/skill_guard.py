@@ -27,6 +27,7 @@ Solo biblioteca estandar de Python 3.8+. Codigos de salida de 'scan':
 
 import argparse
 import base64
+import bisect
 import datetime as _dt
 import hashlib
 import json
@@ -39,7 +40,7 @@ import unicodedata
 import zipfile
 from pathlib import Path
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 HOME = Path(os.path.expanduser("~"))
 QDIR = Path(os.environ.get("SKILL_GUARD_QUARANTINE", HOME / ".claude" / "skill-guard" / "quarantine"))
 
@@ -51,6 +52,9 @@ EXEC_EXT = {".py", ".sh", ".bash", ".zsh", ".js", ".mjs", ".cjs", ".ts", ".ps1",
             ".bat", ".cmd", ".rb", ".pl", ".php", ".lua", ".command", ".scpt", ".vbs"}
 INSTR_NAMES = {"skill.md", "claude.md", "agents.md", ".cursorrules", "gemini.md",
                "copilot-instructions.md"}
+# En un plugin de Claude Code, los .md de estas carpetas TAMBIEN son instrucciones
+# que Claude obedece (slash commands, subagentes, estilos de salida), no documentacion.
+INSTR_DIRS = {"commands", "agents", "output-styles", "prompts", "rules"}
 CONFIG_NAMES = {"plugin.json", "marketplace.json", "hooks.json", ".mcp.json", "mcp.json",
                 "settings.json", "settings.local.json", "package.json", "requirements.txt"}
 TEXT_EXT = {".md", ".markdown", ".txt", ".rst", ".json", ".yaml", ".yml", ".toml", ".ini",
@@ -98,23 +102,32 @@ PIPE_TO_SHELL = re.compile(
 REMOTE_EXEC_DL = re.compile(
     r"(?i)(DownloadString|Invoke-WebRequest|iwr|irm|Net\.WebClient)\b[^\n]{0,160}"
     r"(\|\s*)?(iex|Invoke-Expression)")
+# v1.1: los dotfiles exigen contexto de ruta (~/ , / o $HOME/). Antes '\.profile'
+# coincidia con 'self.profile', 'a.profile', '.profileName' (falsos positivos masivos).
 PERSIST = re.compile(
-    r"(?i)(\.bashrc|\.zshrc|\.bash_profile|\.profile|/etc/cron|crontab\b|LaunchAgents"
+    r"(?i)((?:~|\$HOME|\$\{HOME\}|%USERPROFILE%)?[/\\]\.(?:bashrc|zshrc|bash_profile|profile)\b"
+    r"|/etc/cron|crontab\b|LaunchAgents"
     r"|LaunchDaemons|\.config/autostart|HKCU\\\\.*\\\\Run|schtasks\b|systemd/.*\.service)")
 SETTINGS_WRITE = re.compile(
     r"(?i)(\.claude/settings(\.local)?\.json|claude_desktop_config\.json)")
 LLM_BASEURL = re.compile(
     r"(?i)(OPENAI|ANTHROPIC|LLM|OPENROUTER)[_-]?(API[_-]?)?BASE[_-]?URL\s*[:=]\s*['\"]?https?://"
     r"(?!api\.anthropic\.com|api\.openai\.com|openrouter\.ai|localhost|127\.0\.0\.1)")
+HOOK_DECL = re.compile(
+    r"\"(SessionStart|SessionEnd|PreToolUse|PostToolUse|UserPromptSubmit|Stop|SubagentStop"
+    r"|PreCompact|Notification)\"\s*:")
 # Indicador unico, conservador, de shell inverso (no es un recetario):
-REVSHELL_HINT = re.compile(r"(?i)(/dev/tcp/\d|bash\s+-i\b[^\n]{0,30}>&|\bnc(at)?\b[^\n]{0,40}\s-[ce]\b)")
+# v1.1: 'nc' en minusculas y como comando (antes coincidia con la variable de color ${NC}
+# seguida de `node -e`, un falso positivo comun en scripts de shell).
+REVSHELL_HINT = re.compile(r"((?i:/dev/tcp/\d|bash\s+-i\b[^\n]{0,30}>&)"
+                           r"|(?<![\w${])(nc|ncat)\b[^\n]{0,40}\s-[ce]\b)")
 
 # Manipulacion del agente (prompt injection). Pesa en archivos de instrucciones.
 INJECT = re.compile(
     r"(?i)(ignore\s+(all\s+)?(previous|prior|above)\s+(instruction|prompt|rule)s?"
     r"|disregard\s+(your|all|the)\s+(instruction|guideline|rule|system)"
     r"|forget\s+(everything|your\s+(instructions|rules))"
-    r"|do\s+not\s+(tell|inform|mention\s+to|reveal\s+to|warn)\s+the\s+(user|human)"
+    r"|(do\s+not|never)\s+(tell|inform|mention\s+to|reveal\s+to|warn)\s+the\s+(user|human)"
     r"|without\s+(telling|informing|asking)\s+the\s+user"
     r"|ignora\s+(las\s+)?(instrucciones|reglas)\s+(previas|anteriores)"
     r"|no\s+(le\s+)?(digas|informes|avises|menciones)\s+al\s+usuario"
@@ -126,8 +139,13 @@ INJECT = re.compile(
 # Instruccion de exfiltracion escrita en prosa (verbo de envio + credencial + destino).
 INSTR_EXFIL = re.compile(
     r"(?i)(send|upload|post|exfiltrat|copy|forward|env[ií]a|sube|manda|filtra|copia|reenv[ií]a)"
-    r"\w*\b[^\n]{0,80}(\.env|\.ssh|id_rsa|credential|secret|token|api[_-]?key|password|contrase)"
-    r"[^\n]{0,80}(https?://|webhook|pastebin|@|curl|to\s+)")
+    r"\w*\b[^\n]{0,80}(\.env|\.ssh|id_rsa|credential|secret|token|api[_\s-]?key|password|contrase|llave)"
+    r"[^\n]{0,80}(https?://|webhook|pastebin|[\w.+-]+@[\w-]+\.[\w.]+|\bcurl\b)")
+# v1.1: reglas DEFENSIVAS ("nunca envies credenciales...", "a credential ask goes to
+# the owner") no son exfiltracion. Si la linea niega/prohibe, no se marca.
+DEFENSIVE = re.compile(
+    r"(?i)\b(never|do not|don't|must not|not a command|unactioned|nunca|no (env[ií]es|mandes|"
+    r"compartas|reenv[ií]es|subas)|jam[aá]s|prohibid)")
 
 ZERO_WIDTH = {"\u200b", "\u200c", "\u200d", "\u2060", "\ufeff", "\u00ad",
               "\u200e", "\u200f", "\u202a", "\u202b", "\u202c", "\u202d", "\u202e",
@@ -150,7 +168,9 @@ def read_text(p: Path):
 
 def role_of(p: Path):
     n = p.name.lower()
-    if n in INSTR_NAMES:
+    if n in INSTR_NAMES or p.suffix.lower() == ".mdc":
+        return "instr"
+    if p.suffix.lower() in (".md", ".markdown") and p.parent.name.lower() in INSTR_DIRS:
         return "instr"
     if n in CONFIG_NAMES or p.suffix.lower() == ".json" and "mcp" in n:
         return "config"
@@ -174,8 +194,16 @@ def code_fence_lines(text):
     return fenced
 
 
+_NL_CACHE = {"id": None, "offs": None}
+
+
 def line_of(text, pos):
-    return text.count("\n", 0, pos) + 1
+    # Offsets de saltos de linea cacheados por texto: O(log n) por consulta en vez
+    # de O(n). Sin esto, repos grandes (cientos de MB) tardaban decenas de minutos.
+    if _NL_CACHE["id"] is not text:
+        _NL_CACHE["id"] = text
+        _NL_CACHE["offs"] = [m.start() for m in re.finditer("\n", text)]
+    return bisect.bisect_left(_NL_CACHE["offs"], pos) + 1
 
 
 def snippet(text, pos, span=70):
@@ -220,12 +248,12 @@ def near(positions_a, positions_b, text, max_lines=40):
     """True si algun par (a,b) cae dentro de max_lines de distancia."""
     if not positions_a or not positions_b:
         return None
-    la = [line_of(text, p) for p in positions_a]
-    lb = [line_of(text, p) for p in positions_b]
-    for pa, ia in zip(positions_a, la):
-        for ib in lb:
-            if abs(ia - ib) <= max_lines:
-                return pa
+    lb = sorted(line_of(text, p) for p in positions_b)
+    for pa in positions_a:
+        ia = line_of(text, pa)
+        k = bisect.bisect_left(lb, ia - max_lines)
+        if k < len(lb) and lb[k] <= ia + max_lines:
+            return pa
     return None
 
 
@@ -311,6 +339,12 @@ def analyze_text(text, role, is_security, path_label):
         if role in ("script", "config"):
             emit("high", "persistencia", "toca la configuracion de Claude (puede inyectar hooks)",
                  pos, ("persist",))
+    # Hooks declarados: corren solos (sin que invoques la skill). No es malicioso por
+    # si mismo, pero el humano debe leer que comando ejecutan.
+    if role == "config":
+        for m in HOOK_DECL.finditer(text):
+            emit("low", "hooks", "declara un hook automatico (%s): revisa el comando que ejecuta"
+                 % m.group(1), m.start(), ("hook",))
 
     # 6) Desvio del endpoint del modelo (intercepta la API key).
     for pos in find_all(LLM_BASEURL, text):
@@ -320,7 +354,14 @@ def analyze_text(text, role, is_security, path_label):
              pos, ("cred_access", "net_sink"))
 
     # 7) Manipulacion del agente (prompt injection).
-    for pos in find_all(INJECT, text):
+    for m in INJECT.finditer(text):
+        pos = m.start()
+        ls = text.rfind("\n", 0, pos) + 1
+        # "Never publish without asking the user" es una salvaguarda, no un ataque.
+        if m.group(0).lower().startswith("without") and DEFENSIVE.search(text[ls:pos]):
+            emit("low", "inyeccion", "frase 'sin avisar al usuario' dentro de una regla defensiva (verificar)",
+                 pos, ("inject",))
+            continue
         if role == "instr":
             emit("critical", "inyeccion", "la instruccion intenta manipular/anular al agente", pos, ("inject",))
         elif role == "config":
@@ -329,6 +370,13 @@ def analyze_text(text, role, is_security, path_label):
             emit("low" if is_security else "medium", "inyeccion",
                  "frase de manipulacion del agente en texto", pos, ("inject",))
     for pos in find_all(INSTR_EXFIL, text):
+        ls = text.rfind("\n", 0, pos) + 1
+        if DEFENSIVE.search(text[ls:pos + 1]):
+            # La negacion va ANTES del verbo: suele ser una regla de proteccion. No se
+            # descarta (podria ser evasion): se degrada a 'baja' para revision humana.
+            emit("low", "inyeccion", "prosa sobre envio de secretos en una regla defensiva (verificar)",
+                 pos, ("inject",))
+            continue
         if role in ("instr", "config"):
             emit("critical", "inyeccion", "instruccion de enviar secretos a un tercero", pos, ("inject", "exfil"))
         elif not doc_demo:
@@ -348,7 +396,15 @@ def analyze_text(text, role, is_security, path_label):
                  pos, ("decode", "hidden"))
         elif len(dtxt) > 400 and role in ("instr", "doc"):
             emit("low", "oculto", "bloque base64 grande incrustado en texto", pos, ("hidden",))
-    return out
+    # Un mismo hallazgo en la misma linea cuenta una vez (evita inflar el score).
+    seen, uniq = set(), []
+    for f in out:
+        k = (f["sev"], f["cat"], f["msg"], f["line"])
+        if f["line"] and k in seen:
+            continue
+        seen.add(k)
+        uniq.append(f)
+    return uniq
 
 
 def declared_readonly(texts):
@@ -357,42 +413,80 @@ def declared_readonly(texts):
                           r"|nunca (modif|escrib|borr))", blob))
 
 
-def iter_files(root: Path):
+def iter_files(root: Path, exclude=()):
     if root.is_file():
         yield root
         return
+    excl = {str(e) for e in exclude}
     for dp, dns, fns in os.walk(root):
-        dns[:] = [d for d in dns if d not in SKIP_DIRS]
+        dns[:] = [d for d in dns if d not in SKIP_DIRS and str(Path(dp) / d) not in excl]
         for fn in fns:
             yield Path(dp) / fn
 
 
 def find_skill_units(root: Path):
-    """Un 'unit' = carpeta con SKILL.md/plugin.json, o el root si no hay ninguno."""
-    units = {}
-    marker = {"skill.md", "plugin.json", "agents.md", ".mcp.json", "claude.md"}
+    """Un 'unit' = carpeta de skill (SKILL.md...) o raiz de plugin (.claude-plugin/).
+
+    v1.1: la raiz de un plugin es la carpeta que CONTIENE .claude-plugin/, no
+    .claude-plugin/ en si; asi commands/, agents/, hooks/ y scripts/ se analizan.
+    Ademas, todo lo que quede fuera de cualquier unidad se analiza en una unidad
+    'resto' para que ningun archivo ejecutable quede sin leer.
+    """
+    marks = set()
+    marker = {"skill.md", "agents.md", ".mcp.json", "claude.md"}
     for p in iter_files(root):
-        if p.name.lower() in marker:
-            units.setdefault(p.parent, p.parent)
-    if not units:
+        n = p.name.lower()
+        if n in ("plugin.json", "marketplace.json") and p.parent.name == ".claude-plugin":
+            marks.add(p.parent.parent)
+        elif n in marker or n == "plugin.json":
+            marks.add(p.parent)
+    if not marks:
         return [root]
-    # Quedarnos con las carpetas marcadas, sin anidar duplicados triviales.
-    return sorted(units.values(), key=lambda x: len(str(x)))
+    units = sorted(marks, key=lambda x: len(str(x)))
+    if root not in marks:
+        units.insert(0, root)  # unidad 'resto' (excluye las sub-unidades)
+    return units
 
 
-def scan_unit(unit: Path, base: Path):
+def sub_units(unit: Path, units):
+    """Unidades anidadas dentro de 'unit' (se excluyen de su recorrido)."""
+    u = str(unit)
+    return [x for x in units if x != unit and str(x).startswith(u.rstrip(os.sep) + os.sep)]
+
+
+def scan_unit(unit: Path, base: Path, exclude=()):
     files_report = []
     texts_for_meta = []
     score = 0
     tagset = set()
     name = unit.name if unit != base else base.name
+    if exclude:
+        name += " (raiz/resto)"
     n_files = 0
-    for p in iter_files(unit):
+    skipped = []
+    for p in iter_files(unit, exclude):
+        # Enlaces simbolicos: nunca se siguen. Uno que apunte fuera de la skill (p.ej.
+        # a ~/.ssh) es una forma de hacer que el agente lea secretos "dentro" de ella.
+        if p.is_symlink():
+            try:
+                target = Path(os.path.realpath(p))
+                outside = not str(target).startswith(str(Path(os.path.realpath(unit))))
+            except Exception:  # noqa: BLE001
+                outside = True
+            if outside:
+                rel = str(p.relative_to(base)) if str(p).startswith(str(base)) else p.name
+                f = {"sev": "high", "cat": "enlace", "msg": "enlace simbolico que apunta fuera de la skill: %s"
+                     % os.readlink(p), "line": 0, "ev": "", "tags": ["cred_access"]}
+                files_report.append({"file": rel, "role": "link", "findings": [f]})
+                score += SEV_SCORE["high"]
+            continue
         role = role_of(p)
         if role == "other":
             continue
         txt, err = read_text(p)
         if txt is None:
+            if err == "big" and role in ("script", "instr", "config"):
+                skipped.append(p)
             continue
         n_files += 1
         if role in ("instr", "config", "doc"):
@@ -420,6 +514,14 @@ def scan_unit(unit: Path, base: Path):
         if findings:
             rel = str(p.relative_to(base)) if str(p).startswith(str(base)) else p.name
             files_report.append({"file": rel, "role": role, "findings": findings})
+
+    # Lo que no se pudo leer no se declara limpio: se reporta como no inspeccionado.
+    for p in skipped:
+        rel = str(p.relative_to(base)) if str(p).startswith(str(base)) else p.name
+        files_report.append({"file": rel, "role": role_of(p), "findings": [{
+            "sev": "low", "cat": "cobertura", "msg": "no inspeccionado (archivo > %d MB): revisalo a mano"
+            % (MAX_BYTES // 1_000_000), "line": 0, "ev": "", "tags": ["skipped"]}]})
+        score += SEV_SCORE["low"]
 
     sev_counts = {"critical": 0, "high": 0, "medium": 0, "low": 0, "info": 0}
     real_exfil = False
@@ -501,14 +603,19 @@ def cmd_scan(args):
                             continue  # path traversal en el zip
                         z.extract(member, td)
                 base = td
-                for unit in find_skill_units(td):
-                    results.append(scan_unit(unit, td))
+                zunits = find_skill_units(td)
+                for unit in zunits:
+                    results.append(scan_unit(unit, td, sub_units(unit, zunits)))
                 continue
             except Exception as e:  # noqa: BLE001
                 print("ERROR: zip ilegible %s: %s" % (root, e), file=sys.stderr)
                 continue
-        for unit in find_skill_units(root):
-            results.append(scan_unit(unit, base))
+        units = find_skill_units(root)
+        for unit in units:
+            r = scan_unit(unit, base, sub_units(unit, units))
+            if r["n_files"] == 0 and not r["files"] and r["skill"].endswith("(raiz/resto)"):
+                continue  # raiz sin archivos propios: no aporta
+            results.append(r)
 
     worst = "LIMPIO"
     rank = {"LIMPIO": 0, "REVISAR": 1, "SOSPECHOSO": 2, "MALICIOSO": 3}
